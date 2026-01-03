@@ -1,0 +1,65 @@
+from uuid import uuid4
+from fastapi import HTTPException
+
+def create_order(db, buyer, seller, amount):
+    buyer_wallet = db.get_wallet(buyer.id)
+
+    if buyer_wallet.balance < amount:
+        raise HTTPException(400, "Insufficient balance")
+
+    order_id = uuid4()
+    platform_fee = amount * 0.1
+
+    # Ledger entry: buyer → escrow (null wallet)
+    db.insert_transaction(
+        from_wallet=buyer_wallet.id,
+        to_wallet=None,
+        amount=amount,
+        type="ESCROW"
+    )
+
+    db.create_order(
+        id=order_id,
+        buyer_id=buyer.id,
+        seller_id=seller.id,
+        amount=amount,
+        platform_fee=platform_fee,
+        status="PAID"
+    )
+
+    return {"order_id": order_id, "status": "PAID"}
+def release_order(db, order_id):
+    order = db.get_order(order_id)
+
+    if order.status != "PAID":
+        raise HTTPException(400, "Order not releasable")
+
+    seller_wallet = db.get_wallet(order.seller_id)
+    platform_wallet = db.get_platform_wallet()
+
+    seller_amount = order.amount - order.platform_fee
+
+    # Escrow → Seller
+    db.insert_transaction(
+        from_wallet=None,
+        to_wallet=seller_wallet.id,
+        amount=seller_amount,
+        type="RELEASE"
+    )
+
+    # Escrow → Platform (fee)
+    db.insert_transaction(
+        from_wallet=None,
+        to_wallet=platform_wallet.id,
+        amount=order.platform_fee,
+        type="FEE"
+    )
+
+    db.update_order_status(order_id, "RELEASED")
+def dispute_order(db, order_id):
+    order = db.get_order(order_id)
+
+    if order.status != "PAID":
+        raise HTTPException(400, "Cannot dispute")
+
+    db.update_order_status(order_id, "DISPUTED")
